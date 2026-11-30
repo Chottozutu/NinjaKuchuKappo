@@ -12,10 +12,14 @@ public class PlayerMovement : MonoBehaviour
     [SerializeField] private float holdThreshold = 0.1f;     // この時間までに離したら小ジャンプ（秒）
     [SerializeField] private float minBrakeDistance = 0.5f;  // ブレーキに使う最低の距離
 
+    [Header("Feel")]
+    [SerializeField] private float coyoteTime = 0.1f;        // 足場から離れたあとも、ジャンプできる時間（秒）
+    [SerializeField] private float jumpBufferTime = 0.1f;    // 着地の前に押したジャンプを覚えておく時間（秒）
+
     [Header("Ground Check")]
-    [SerializeField] private LayerMask groundLayer;          // 地面として扱うレイヤー
+    [SerializeField] private LayerMask groundLayer;
     [SerializeField] private float groundCheckDistance = 0.05f;
-    [SerializeField, Range(0.1f, 1f)] private float groundCheckWidthRatio = 0.5f;  // プレイヤーの幅に対する、判定の箱の幅の割合
+    [SerializeField, Range(0.1f, 1f)] private float groundCheckWidthRatio = 0.75f;
 
     private Rigidbody2D rb;
     private Collider2D col;
@@ -24,6 +28,9 @@ public class PlayerMovement : MonoBehaviour
     private float moveInput;
     private int jumpsLeft;
     private bool isGrounded;
+
+    private float coyoteTimer;
+    private float bufferTimer;
 
     private bool checkingRelease;
     private bool braking;
@@ -44,15 +51,35 @@ public class PlayerMovement : MonoBehaviour
         moveInput = value.Get<float>();
     }
 
+    // 押した瞬間：跳べるなら跳ぶ。跳べないなら、先行入力として覚えておく
     public void OnJump(InputValue value)
     {
         if (!value.isPressed) return;
-        if (jumpsLeft <= 0) return;
+
+        if (jumpsLeft > 0)
+        {
+            DoJump();
+        }
+        else
+        {
+            bufferTimer = jumpBufferTime;
+        }
+    }
+
+    private void DoJump()
+    {
+        if (!isGrounded && coyoteTimer > 0f && jumpsLeft == maxJumps)
+        {
+            Debug.Log("コヨーテタイム内のジャンプ");
+        }
 
         RestoreGravity();
 
         rb.linearVelocity = new Vector2(rb.linearVelocity.x, jumpForce);
         jumpsLeft--;
+
+        coyoteTimer = 0f;
+        bufferTimer = 0f;
 
         jumpStartY = rb.position.y;
         checkingRelease = true;
@@ -61,14 +88,8 @@ public class PlayerMovement : MonoBehaviour
 
     private void FixedUpdate()
     {
-        // 接地判定：地面にいて、上昇していなければジャンプ回数を回復する
-        isGrounded = CheckGrounded();
-        if (isGrounded && rb.linearVelocity.y <= 0.01f)
-        {
-            if (jumpsLeft != maxJumps) Debug.Log("着地：ジャンプ回数を回復");
-            jumpsLeft = maxJumps;
-            RestoreGravity();
-        }
+        UpdateGrounded();
+        HandleJumpBuffer();
 
         // ブレーキ中に上昇が終わったら、重力を元に戻す
         if (braking && rb.linearVelocity.y <= 0f)
@@ -96,14 +117,49 @@ public class PlayerMovement : MonoBehaviour
         rb.linearVelocity = new Vector2(moveInput * moveSpeed, rb.linearVelocity.y);
     }
 
-    // 足元の少し下に、地面レイヤーのものがあるか調べる
+    // 接地の状態と、コヨーテタイムを更新する
+    private void UpdateGrounded()
+    {
+        isGrounded = CheckGrounded();
+
+        if (isGrounded && rb.linearVelocity.y <= 0.01f)
+        {
+            jumpsLeft = maxJumps;
+            coyoteTimer = coyoteTime;
+            RestoreGravity();
+        }
+        else
+        {
+            coyoteTimer -= Time.fixedDeltaTime;
+
+            // 跳ばずに落ちて、猶予が切れたら、地面からの1回分を失う
+            if (coyoteTimer <= 0f && jumpsLeft == maxJumps)
+            {
+                jumpsLeft = maxJumps - 1;
+            }
+        }
+    }
+
+    // 覚えておいたジャンプを、跳べるようになった瞬間に実行する
+    private void HandleJumpBuffer()
+    {
+        if (bufferTimer <= 0f) return;
+
+        bufferTimer -= Time.fixedDeltaTime;
+
+        if (jumpsLeft > 0)
+        {
+            Debug.Log("先行入力のジャンプ");
+            DoJump();
+        }
+    }
+
     private bool CheckGrounded()
     {
         GetGroundCheckBox(out Vector2 center, out Vector2 size);
         return Physics2D.OverlapBox(center, size, 0f, groundLayer) != null;
     }
 
-    // 判定に使う箱（足元の下に、プレイヤーより少し細い箱）
     private void GetGroundCheckBox(out Vector2 center, out Vector2 size)
     {
         Bounds b = col.bounds;
@@ -111,7 +167,6 @@ public class PlayerMovement : MonoBehaviour
         size = new Vector2(b.size.x * groundCheckWidthRatio, groundCheckDistance);
     }
 
-    // 小ジャンプの頂点に、ちょうど止まるだけの重力をかける
     private void StartBrake()
     {
         float v = rb.linearVelocity.y;
@@ -136,7 +191,6 @@ public class PlayerMovement : MonoBehaviour
         braking = false;
     }
 
-    // Sceneビューで、判定の箱を見えるようにする（Playerを選ぶと表示）
     private void OnDrawGizmosSelected()
     {
         Collider2D c = GetComponent<Collider2D>();

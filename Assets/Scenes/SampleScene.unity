@@ -1513,6 +1513,8 @@ MonoBehaviour:
   smallJumpHeight: 1.9
   holdThreshold: 0.12
   minBrakeDistance: 0.5
+  coyoteTime: 0.1
+  jumpBufferTime: 0.1
   groundLayer:
     serializedVersion: 2
     m_Bits: 64
