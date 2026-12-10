@@ -25,16 +25,19 @@ public class GameManager : MonoBehaviour
 
     private void Update()
     {
-        if (!isCleared) return;
-
         bool restart =
             (Keyboard.current != null && Keyboard.current.rKey.wasPressedThisFrame) ||
             (Gamepad.current != null && Gamepad.current.startButton.wasPressedThisFrame);
 
         if (restart)
         {
-            Time.timeScale = 1f;   // ~‚ß‚½ŠÔ‚ğ–ß‚µ‚Ä‚©‚ç“Ç‚İ‚Ş
-            SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
+            Restart();
         }
+    }
+
+    public void Restart()
+    {
+        Time.timeScale = 1f;   // ~‚ß‚½ŠÔ‚ğ–ß‚µ‚Ä‚©‚ç“Ç‚İ‚Ş
+        SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
     }
 }

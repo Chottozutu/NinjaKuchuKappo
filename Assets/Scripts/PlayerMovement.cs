@@ -1,10 +1,11 @@
+using System;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
 public class PlayerMovement : MonoBehaviour
 {
     [SerializeField] private float moveSpeed = 8f;
-    [SerializeField] private int maxJumps = 2;
+    [SerializeField] private int defaultJumps = 2;           // 着地時のデフォルト回数（地上1 + 空中1）
 
     [Header("Jump")]
     [SerializeField] private float jumpForce = 15f;          // 大ジャンプの初速
@@ -21,12 +22,19 @@ public class PlayerMovement : MonoBehaviour
     [SerializeField] private float groundCheckDistance = 0.05f;
     [SerializeField, Range(0.1f, 1f)] private float groundCheckWidthRatio = 0.75f;
 
+    public event Action<int, int> OnJumpsChanged;
+    public int JumpsLeft => jumpsLeft;
+    public int MaxJumps => defaultJumps;
+    public bool IsFalling => rb.linearVelocity.y <= 0.01f;
+    public float BottomY => col.bounds.min.y;
+
     private Rigidbody2D rb;
     private Collider2D col;
     private InputAction jumpAction;
     private float baseGravityScale;
     private float moveInput;
     private int jumpsLeft;
+    private bool hasGroundJump;
     private bool isGrounded;
 
     private float coyoteTimer;
@@ -43,7 +51,15 @@ public class PlayerMovement : MonoBehaviour
         col = GetComponent<Collider2D>();
         jumpAction = GetComponent<PlayerInput>().actions["Jump"];
         baseGravityScale = rb.gravityScale;
-        jumpsLeft = maxJumps;
+        jumpsLeft = defaultJumps;
+        hasGroundJump = true;
+    }
+
+    private void SetJumpsLeft(int value)
+    {
+        if (jumpsLeft == value) return;
+        jumpsLeft = value;
+        OnJumpsChanged?.Invoke(jumpsLeft, defaultJumps);
     }
 
     public void OnMove(InputValue value)
@@ -68,7 +84,7 @@ public class PlayerMovement : MonoBehaviour
 
     private void DoJump()
     {
-        if (!isGrounded && coyoteTimer > 0f && jumpsLeft == maxJumps)
+        if (!isGrounded && coyoteTimer > 0f && hasGroundJump)
         {
             Debug.Log("コヨーテタイム内のジャンプ");
         }
@@ -76,7 +92,12 @@ public class PlayerMovement : MonoBehaviour
         RestoreGravity();
 
         rb.linearVelocity = new Vector2(rb.linearVelocity.x, jumpForce);
-        jumpsLeft--;
+
+        if (hasGroundJump)
+        {
+            hasGroundJump = false;
+        }
+        SetJumpsLeft(jumpsLeft - 1);
 
         coyoteTimer = 0f;
         bufferTimer = 0f;
@@ -124,7 +145,8 @@ public class PlayerMovement : MonoBehaviour
 
         if (isGrounded && rb.linearVelocity.y <= 0.01f)
         {
-            jumpsLeft = maxJumps;
+            SetJumpsLeft(defaultJumps);
+            hasGroundJump = true;
             coyoteTimer = coyoteTime;
             RestoreGravity();
         }
@@ -132,10 +154,11 @@ public class PlayerMovement : MonoBehaviour
         {
             coyoteTimer -= Time.fixedDeltaTime;
 
-            // 跳ばずに落ちて、猶予が切れたら、地面からの1回分を失う
-            if (coyoteTimer <= 0f && jumpsLeft == maxJumps)
+            // 跳ばずに落ちて猶予が切れたら、地上からの1回分だけを失う
+            if (coyoteTimer <= 0f && hasGroundJump)
             {
-                jumpsLeft = maxJumps - 1;
+                hasGroundJump = false;
+                SetJumpsLeft(jumpsLeft - 1);
             }
         }
     }
@@ -152,6 +175,19 @@ public class PlayerMovement : MonoBehaviour
             Debug.Log("先行入力のジャンプ");
             DoJump();
         }
+    }
+
+    // イノシシを踏んだときの跳ね返り＆ジャンプ回数ストック増加（上限なし）
+    public void StompBounce(float bounceForce)
+    {
+        RestoreGravity();
+        checkingRelease = false;
+        hasGroundJump = false;
+        coyoteTimer = 0f;
+        bufferTimer = 0f;
+
+        rb.linearVelocity = new Vector2(rb.linearVelocity.x, bounceForce);
+        SetJumpsLeft(jumpsLeft + 1);
     }
 
     private bool CheckGrounded()
