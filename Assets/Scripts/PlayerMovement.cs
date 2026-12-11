@@ -13,6 +13,13 @@ public class PlayerMovement : MonoBehaviour
     [SerializeField] private float holdThreshold = 0.1f;     // この時間までに離したら小ジャンプ（秒）
     [SerializeField] private float minBrakeDistance = 0.5f;  // ブレーキに使う最低の距離
 
+    [Header("Wall Cling & Wall Jump")]
+    [SerializeField] private float wallSlideSpeed = 0f;      // 張り付き中の最大落下速度（0でピタッと張り付き）
+    [SerializeField] private Vector2 wallJumpForce = new Vector2(10f, 14f); // 壁キックの横・縦初速
+    [SerializeField] private float wallJumpLockTime = 0.15f; // 壁キック直後に横入力で上書きしない時間
+    [SerializeField] private float wallCheckDistance = 0.06f;
+    [SerializeField, Range(0.1f, 1f)] private float wallCheckHeightRatio = 0.7f;
+
     [Header("Feel")]
     [SerializeField] private float coyoteTime = 0.1f;        // 足場から離れたあとも、ジャンプできる時間（秒）
     [SerializeField] private float jumpBufferTime = 0.1f;    // 着地の前に押したジャンプを覚えておく時間（秒）
@@ -25,17 +32,24 @@ public class PlayerMovement : MonoBehaviour
     public event Action<int, int> OnJumpsChanged;
     public int JumpsLeft => jumpsLeft;
     public int MaxJumps => defaultJumps;
+    public bool IsGrounded => isGrounded;
     public bool IsFalling => rb.linearVelocity.y <= 0.01f;
     public float BottomY => col.bounds.min.y;
 
     private Rigidbody2D rb;
     private Collider2D col;
+    private SpriteRenderer spriteRenderer;
     private InputAction jumpAction;
     private float baseGravityScale;
     private float moveInput;
+    private int facingDir = 1;     // 1: 右向き, -1: 左向き
     private int jumpsLeft;
     private bool hasGroundJump;
     private bool isGrounded;
+
+    private int wallDir;           // -1: 左に壁, 1: 右に壁, 0: 壁なし
+    private bool isWallClinging;
+    private float wallJumpLockTimer;
 
     private float coyoteTimer;
     private float bufferTimer;
@@ -49,6 +63,7 @@ public class PlayerMovement : MonoBehaviour
     {
         rb = GetComponent<Rigidbody2D>();
         col = GetComponent<Collider2D>();
+        spriteRenderer = GetComponent<SpriteRenderer>();
         jumpAction = GetComponent<PlayerInput>().actions["Jump"];
         baseGravityScale = rb.gravityScale;
         jumpsLeft = defaultJumps;
@@ -67,10 +82,16 @@ public class PlayerMovement : MonoBehaviour
         moveInput = value.Get<float>();
     }
 
-    // 押した瞬間：跳べるなら跳ぶ。跳べないなら、先行入力として覚えておく
     public void OnJump(InputValue value)
     {
         if (!value.isPressed) return;
+
+        // 壁張り付き中（または空中で壁に接していて残数があるとき）は壁キックを優先
+        if (!isGrounded && wallDir != 0 && jumpsLeft > 0)
+        {
+            DoWallJump();
+            return;
+        }
 
         if (jumpsLeft > 0)
         {
@@ -84,11 +105,6 @@ public class PlayerMovement : MonoBehaviour
 
     private void DoJump()
     {
-        if (!isGrounded && coyoteTimer > 0f && hasGroundJump)
-        {
-            Debug.Log("コヨーテタイム内のジャンプ");
-        }
-
         RestoreGravity();
 
         rb.linearVelocity = new Vector2(rb.linearVelocity.x, jumpForce);
@@ -107,12 +123,33 @@ public class PlayerMovement : MonoBehaviour
         holdTimer = 0f;
     }
 
+    private void DoWallJump()
+    {
+        RestoreGravity();
+
+        int kickDir = -wallDir; // 壁と反対方向へ蹴り出す
+        rb.linearVelocity = new Vector2(kickDir * wallJumpForce.x, wallJumpForce.y);
+        SetFacing(kickDir);
+
+        hasGroundJump = false;
+        isWallClinging = false;
+        wallJumpLockTimer = wallJumpLockTime;
+        SetJumpsLeft(jumpsLeft - 1);
+
+        coyoteTimer = 0f;
+        bufferTimer = 0f;
+
+        jumpStartY = rb.position.y;
+        checkingRelease = true;
+        holdTimer = 0f;
+    }
+
     private void FixedUpdate()
     {
         UpdateGrounded();
+        UpdateWallState();
         HandleJumpBuffer();
 
-        // ブレーキ中に上昇が終わったら、重力を元に戻す
         if (braking && rb.linearVelocity.y <= 0f)
         {
             RestoreGravity();
@@ -135,10 +172,52 @@ public class PlayerMovement : MonoBehaviour
             }
         }
 
-        rb.linearVelocity = new Vector2(moveInput * moveSpeed, rb.linearVelocity.y);
+        // 横移動の計算
+        float velocityX = rb.linearVelocity.x;
+        if (wallJumpLockTimer > 0f)
+        {
+            wallJumpLockTimer -= Time.fixedDeltaTime;
+        }
+        else
+        {
+            float effectiveInput = moveInput;
+
+            // 空中で壁に触れていて残数0のときは、摩擦で引っかからないよう壁側への入力を無効化
+            if (!isGrounded && wallDir != 0 && jumpsLeft <= 0 && Mathf.Sign(effectiveInput) == wallDir)
+            {
+                effectiveInput = 0f;
+            }
+
+            velocityX = effectiveInput * moveSpeed;
+
+            // 入力方向に応じて画像の向きを更新
+            if (Mathf.Abs(moveInput) > 0.01f)
+            {
+                SetFacing(moveInput > 0f ? 1 : -1);
+            }
+        }
+
+        // 縦移動の計算（壁張り付き中は落下速度を制限）
+        float velocityY = rb.linearVelocity.y;
+        if (isWallClinging && velocityY < -wallSlideSpeed)
+        {
+            velocityY = -wallSlideSpeed;
+        }
+
+        rb.linearVelocity = new Vector2(velocityX, velocityY);
     }
 
-    // 接地の状態と、コヨーテタイムを更新する
+    private void SetFacing(int dir)
+    {
+        if (facingDir == dir) return;
+        facingDir = dir;
+
+        if (spriteRenderer != null)
+        {
+            spriteRenderer.flipX = (facingDir < 0);
+        }
+    }
+
     private void UpdateGrounded()
     {
         isGrounded = CheckGrounded();
@@ -154,7 +233,6 @@ public class PlayerMovement : MonoBehaviour
         {
             coyoteTimer -= Time.fixedDeltaTime;
 
-            // 跳ばずに落ちて猶予が切れたら、地上からの1回分だけを失う
             if (coyoteTimer <= 0f && hasGroundJump)
             {
                 hasGroundJump = false;
@@ -163,7 +241,21 @@ public class PlayerMovement : MonoBehaviour
         }
     }
 
-    // 覚えておいたジャンプを、跳べるようになった瞬間に実行する
+    private void UpdateWallState()
+    {
+        wallDir = CheckWall();
+
+        // 空中で壁に接触しており、残存ジャンプが1以上、かつ壁方向へ入力しているときに張り付く
+        bool pushingWall = wallDir != 0 && Mathf.Abs(moveInput) > 0.1f && Mathf.Sign(moveInput) == wallDir;
+        isWallClinging = !isGrounded && jumpsLeft > 0 && pushingWall && wallJumpLockTimer <= 0f;
+
+        if (isWallClinging)
+        {
+            RestoreGravity();
+            checkingRelease = false;
+        }
+    }
+
     private void HandleJumpBuffer()
     {
         if (bufferTimer <= 0f) return;
@@ -172,17 +264,23 @@ public class PlayerMovement : MonoBehaviour
 
         if (jumpsLeft > 0)
         {
-            Debug.Log("先行入力のジャンプ");
-            DoJump();
+            if (!isGrounded && wallDir != 0)
+            {
+                DoWallJump();
+            }
+            else
+            {
+                DoJump();
+            }
         }
     }
 
-    // イノシシを踏んだときの跳ね返り＆ジャンプ回数ストック増加（上限なし）
     public void StompBounce(float bounceForce)
     {
         RestoreGravity();
         checkingRelease = false;
         hasGroundJump = false;
+        isWallClinging = false;
         coyoteTimer = 0f;
         bufferTimer = 0f;
 
@@ -192,15 +290,24 @@ public class PlayerMovement : MonoBehaviour
 
     private bool CheckGrounded()
     {
-        GetGroundCheckBox(out Vector2 center, out Vector2 size);
+        Bounds b = col.bounds;
+        Vector2 center = new Vector2(b.center.x, b.min.y - groundCheckDistance / 2f);
+        Vector2 size = new Vector2(b.size.x * groundCheckWidthRatio, groundCheckDistance);
         return Physics2D.OverlapBox(center, size, 0f, groundLayer) != null;
     }
 
-    private void GetGroundCheckBox(out Vector2 center, out Vector2 size)
+    private int CheckWall()
     {
         Bounds b = col.bounds;
-        center = new Vector2(b.center.x, b.min.y - groundCheckDistance / 2f);
-        size = new Vector2(b.size.x * groundCheckWidthRatio, groundCheckDistance);
+        Vector2 size = new Vector2(wallCheckDistance, b.size.y * wallCheckHeightRatio);
+
+        Vector2 leftCenter = new Vector2(b.min.x - wallCheckDistance / 2f, b.center.y);
+        if (Physics2D.OverlapBox(leftCenter, size, 0f, groundLayer) != null) return -1;
+
+        Vector2 rightCenter = new Vector2(b.max.x + wallCheckDistance / 2f, b.center.y);
+        if (Physics2D.OverlapBox(rightCenter, size, 0f, groundLayer) != null) return 1;
+
+        return 0;
     }
 
     private void StartBrake()
@@ -233,10 +340,18 @@ public class PlayerMovement : MonoBehaviour
         if (c == null) return;
 
         Bounds b = c.bounds;
-        Vector3 center = new Vector3(b.center.x, b.min.y - groundCheckDistance / 2f, 0f);
-        Vector3 size = new Vector3(b.size.x * groundCheckWidthRatio, groundCheckDistance, 0f);
 
+        // 接地判定（緑）
         Gizmos.color = Color.green;
-        Gizmos.DrawWireCube(center, size);
+        Gizmos.DrawWireCube(
+            new Vector3(b.center.x, b.min.y - groundCheckDistance / 2f, 0f),
+            new Vector3(b.size.x * groundCheckWidthRatio, groundCheckDistance, 0f)
+        );
+
+        // 左右の壁判定（シアン）
+        Gizmos.color = Color.cyan;
+        Vector3 wallSize = new Vector3(wallCheckDistance, b.size.y * wallCheckHeightRatio, 0f);
+        Gizmos.DrawWireCube(new Vector3(b.min.x - wallCheckDistance / 2f, b.center.y, 0f), wallSize);
+        Gizmos.DrawWireCube(new Vector3(b.max.x + wallCheckDistance / 2f, b.center.y, 0f), wallSize);
     }
 }
